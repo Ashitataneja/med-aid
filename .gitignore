@@ -1,0 +1,4 @@
+tests/screens/
+node_modules/
+__pycache__/
+.DS_Store
