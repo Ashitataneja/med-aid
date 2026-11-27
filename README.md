@@ -39,7 +39,10 @@ Every step works **by voice first, with one large button as an equal alternative
 | Mixed Hindi + English | parses both scripts (Devanagari and Latin) and Hindi number words; medicine names stay as spoken |
 | Mis-heard medicine name | fuzzy-matched against common generic medicines; if not confident, the card turns amber and asks the doctor |
 | Missing duration or timing | asks the doctor; if the doctor has left, marks it *"डॉक्टर से पूछें"* |
-| Unclear reply | listens twice, then waits for a tap |
+| Unclear reply | asks for "हाँ" or "नहीं", repeats the question once, then shows a **🎙 बोलने के लिए दबाएँ** (tap to speak) button. Buttons work at any time, even mid-sentence |
+| Android mic conflict | if recording audio blocks speech recognition, Med-Aid gives the mic to recognition (the doctor's-words replay is skipped on that phone) |
+| No Hindi voice on the phone | shows how to download it. Everything is also shown as text |
+| Recognition not working | "Voice not working? Type instead" on the recording screen |
 | Silence while recording | after 10 seconds: *"क्या रिकॉर्डिंग बंद करूँ?"* |
 
 ---
@@ -66,6 +69,7 @@ Speech recognition uses Chrome's built-in Web Speech API (Hindi `hi-IN`, Indian 
 ```bash
 node --test tests/*.test.mjs          # instruction parser: Hindi, English, Hinglish, errors
 python3 -m http.server 8765 & python3 tests/e2e.py   # full voice flow in headless Chrome (Playwright)
+python3 tests/usability.py                            # realistic behaviour: taps mid-speech, silence, Android mic conflict, edits, unanswered alarms
 ```
 
 ---

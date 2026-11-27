@@ -25,6 +25,14 @@ function pickVoice(loc, preferMale = false) {
 
 export const voiceSettings = { rate: 0.9 };
 
+/** null = can't tell yet; false = this phone has no voice for the language. */
+export function hasVoiceFor(lang) {
+  if (!canSpeak) return false;
+  if (!voices.length) loadVoices();
+  if (!voices.length) return null;
+  return voices.some((v) => v.lang.replace('_', '-').startsWith(locale(lang).slice(0, 2)));
+}
+
 /** Speak text and resolve when finished. `asDoctor` uses a different voice for the sample doctor. */
 export function speak(text, lang = 'hi', { asDoctor = false } = {}) {
   return new Promise((resolve) => {
@@ -110,8 +118,20 @@ export function startConsultation(lang, { onInterim, onFinal, onLevel, onSilence
   let audioCtx = null;
   let levelTimer = null;
 
+  // Android Chrome can't record audio and recognise speech at the same time:
+  // there, skip the recording (and the doctor's-words replay) so recognition works.
+  const isAndroid = /Android/i.test(navigator.userAgent);
+  let failures = 0;
+  const releaseMic = () => {
+    try { recorder && recorder.state !== 'inactive' && recorder.stop(); } catch (e) { /* ignore */ }
+    stream && stream.getTracks().forEach((t) => t.stop());
+    clearInterval(levelTimer);
+    stream = null; recorder = null;
+    onLevel && onLevel(null);
+  };
+
   // audio recording + level meter (optional — recognition works without it)
-  (async () => {
+  if (!isAndroid) (async () => {
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: { noiseSuppression: true, echoCancellation: true } });
       if (!active) { stream.getTracks().forEach((t) => t.stop()); return; }
@@ -137,6 +157,7 @@ export function startConsultation(lang, { onInterim, onFinal, onLevel, onSilence
       onLevel && onLevel(null);
     }
   })();
+  else onLevel && onLevel(null);
 
   let rec = null;
   function startRec() {
@@ -160,10 +181,15 @@ export function startConsultation(lang, { onInterim, onFinal, onLevel, onSilence
       onInterim && onInterim(interim);
     };
     rec.onerror = (e) => {
-      if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { active = false; onError && onError(e.error); }
+      if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { active = false; onError && onError(e.error); return; }
+      // the microphone is busy with our own recording — give it to recognition
+      if (e.error === 'audio-capture' && stream) { releaseMic(); return; }
+      if (e.error !== 'no-speech' && e.error !== 'aborted') failures++;
+      if (failures === 4) onError && onError(e.error); // e.g. 'network' — tell the user once
     };
+    rec.onresult = ((orig) => (e) => { failures = 0; orig(e); })(rec.onresult);
     // Chrome ends continuous recognition after a pause — restart while recording.
-    rec.onend = () => { if (active) setTimeout(startRec, 150); };
+    rec.onend = () => { if (active) setTimeout(startRec, failures > 3 ? 1500 : 150); };
     try { rec.start(); } catch (e) { /* restart race */ }
   }
   startRec();

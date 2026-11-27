@@ -215,3 +215,13 @@ body.ringing .alarm { animation: flash 1.2s infinite; }
 .bubble:empty { display: none !important; }
 .brand { flex-direction: column; align-items: flex-start; gap: 0; line-height: 1.1; }
 .brand small { font-size: 0.7rem; }
+
+/* voice bar: always visible at the bottom, so people know when Med-Aid is listening */
+.voicebar { position: sticky; bottom: 0; z-index: 6; display: flex; justify-content: center; padding: 10px 16px calc(10px + env(safe-area-inset-bottom)); pointer-events: none; }
+.voicebar > * { pointer-events: auto; }
+.voicebar .listen-indicator { background: #fff; border: 2px solid var(--saffron); border-radius: 999px; padding: 10px 20px; box-shadow: var(--shadow); font-size: 1.05rem; }
+.listen-again { background: var(--saffron); color: #fff; border: none; border-radius: 999px; padding: 16px 26px; font-weight: 800; font-size: 1.1rem; box-shadow: var(--shadow); min-height: 60px; }
+.card.current { scroll-margin-top: 80px; }
+.card.mini { padding: 8px 12px; }
+.card.mini h3 { font-size: 1rem; }
+.card.mini .num { width: 24px; height: 24px; font-size: 0.75rem; }

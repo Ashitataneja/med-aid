@@ -3,7 +3,7 @@
 
 import { parseConsultation, parseAttributes, matchCommand, missingFields, bestMedicineMatch, findUseInQuestion, findMedicineInQuestion, normalize } from './parser.js';
 import { T, readbackText, instructionText, medName, conditionText } from './words.js';
-import { speak, stopSpeaking, listenOnce, abortListening, startConsultation, canListen, beep, unlockAudio, voiceSettings } from './speech.js';
+import { speak, stopSpeaking, listenOnce, abortListening, startConsultation, canListen, beep, unlockAudio, voiceSettings, hasVoiceFor } from './speech.js';
 import * as abha from './abha.js';
 import { SAMPLE_CONSULTATION } from './sample.js';
 
@@ -75,12 +75,14 @@ function toast(text, kind = '') {
  * Wait for an answer by voice OR by tapping. `buttons` maps a command name
  * to a button element. Voice is tried a few times; the buttons always work.
  */
-function awaitAnswer(id, { commands, buttons = {}, tries = 2, timeoutMs = 6000, freeText = false }) {
+function awaitAnswer(id, { commands, buttons = {}, tries = 2, timeoutMs = 6000, freeText = false, speak: question = null }) {
   return new Promise((resolve) => {
     let done = false;
+    // Buttons work immediately — even while Med-Aid is still speaking.
     const finish = (val) => {
       if (done) return;
       done = true;
+      if (val && val.by === 'tap') stopSpeaking();
       setListening(false);
       abortListening();
       Object.values(buttons).forEach((b) => b && b.removeEventListener('click', b._medaid));
@@ -91,8 +93,8 @@ function awaitAnswer(id, { commands, buttons = {}, tries = 2, timeoutMs = 6000, 
       btn._medaid = () => finish({ cmd, by: 'tap' });
       btn.addEventListener('click', btn._medaid);
     }
-    (async () => {
-      for (let i = 0; i < tries && !done && alive(id) && canListen; i++) {
+    const listenRound = async (n) => {
+      for (let i = 0; i < n && !done && alive(id) && canListen; i++) {
         setListening(true);
         const heard = await listenOnce(state.lang, { timeoutMs, onInterim: (x) => showHeard(x) });
         setListening(false);
@@ -101,8 +103,24 @@ function awaitAnswer(id, { commands, buttons = {}, tries = 2, timeoutMs = 6000, 
         showHeard(heard.text);
         const cmd = matchCommand(heard.text, commands);
         if (cmd || freeText) return finish({ cmd, text: heard.text, by: 'voice', confidence: heard.confidence });
+        // heard something, but not an answer — say what we expect
+        if (commands.includes('yes')) await say(state.lang === 'hi' ? '“हाँ” या “नहीं” बोलिए।' : 'Please say “yes” or “no”.');
       }
-      // voice gave up — keep waiting for a tap
+    };
+    (async () => {
+      // Speak the question first; listen only after it ends, so Med-Aid doesn't hear itself.
+      if (question) await say(question);
+      if (done || !alive(id) || !canListen) return;
+      await listenRound(tries);
+      if (done || !alive(id)) return;
+      // nobody answered: ask once more
+      if (question) { await say(question); if (done || !alive(id)) return; await listenRound(tries); }
+      if (done || !alive(id)) return;
+      // still nothing: offer a clear "tap to speak" button so voice is never lost
+      const again = $('#listen-again');
+      if (!again) return;
+      again.hidden = false;
+      again.onclick = async () => { again.hidden = true; await listenRound(1); if (!done && alive(id)) again.hidden = false; };
     })();
   });
 }
@@ -126,8 +144,11 @@ function shell(body, { title = '', back = null } = {}) {
       ${body}
       <p id="bubble" class="bubble" aria-live="polite"></p>
       <p id="heard" class="heard" aria-live="polite"></p>
+    </main>
+    <div class="voicebar">
       <div id="listen-indicator" class="listen-indicator" hidden><span class="pulse"></span>${esc(t().listening)}</div>
-    </main>`;
+      <button id="listen-again" class="listen-again" hidden>🎙 ${state.lang === 'hi' ? 'बोलने के लिए दबाएँ' : 'Tap to speak'}</button>
+    </div>`;
 }
 
 document.addEventListener('click', (e) => {
@@ -186,9 +207,7 @@ screen('language', async () => {
       </div>
     </div>`));
   state.lang = 'hi';
-  await say(T.hi.askLanguage);
-  if (!alive(id)) return;
-  const ans = await awaitAnswer(id, { commands: ['yes', 'no'], buttons: { yes: $('#lang-hi'), no: $('#lang-en') }, freeText: true });
+  const ans = await awaitAnswer(id, { speak: T.hi.askLanguage, commands: ['yes', 'no'], buttons: { yes: $('#lang-hi'), no: $('#lang-en') }, freeText: true });
   if (!alive(id)) return;
   const saidEnglish = ans.text && /english|इंग्लिश|अंग्रेज/i.test(normalize(ans.text));
   state.lang = ans.cmd === 'no' || saidEnglish || (ans.by === 'tap' && ans.cmd === 'no') ? 'en' : 'hi';
@@ -203,6 +222,9 @@ screen('home', async () => {
   const id = render(shell(`
     <h1 class="greet">${esc(t().greeting(patientName()))}</h1>
     ${canListen ? '' : `<p class="warn">${esc(t().noMic)}</p>`}
+    ${hasVoiceFor(state.lang) === false ? `<p class="warn">${state.lang === 'hi'
+      ? 'इस फ़ोन में हिंदी आवाज़ नहीं है, इसलिए Med-Aid बोल नहीं पाएगी। सेटिंग → भाषा → टेक्स्ट-टू-स्पीच → Google → हिंदी डाउनलोड करें। तब तक सब कुछ स्क्रीन पर लिखा दिखेगा।'
+      : 'This phone has no voice for this language, so Med-Aid cannot speak. Settings → Languages → Text-to-speech → Google → download the voice. Meanwhile everything is shown on screen.'}</p>` : ''}
     <button class="huge primary mic" id="record-btn"><span class="mic-icon" aria-hidden="true">🎙</span>${esc(t().record)}</button>
     <div class="grid2">
       <button class="big" data-go="schedule" ${hasMeds ? '' : 'disabled'}>⏰ ${esc(t().schedule)}</button>
@@ -231,9 +253,7 @@ screen('consent', async () => {
         <button class="big" id="c-no">${esc(t().no)}</button>
       </div>
     </div>`, { back: 'home' }));
-  await say(t().consentAsk);
-  if (!alive(id)) return;
-  const ans = await awaitAnswer(id, { commands: ['yes', 'no'], buttons: { yes: $('#c-yes'), no: $('#c-no') } });
+  const ans = await awaitAnswer(id, { speak: t().consentAsk, commands: ['yes', 'no'], buttons: { yes: $('#c-yes'), no: $('#c-no') } });
   if (!alive(id)) return;
   if (ans.cmd === 'yes') screens.recording();
   else { await say(t().consentDenied); if (alive(id)) screens.home(); }
@@ -247,7 +267,8 @@ screen('recording', async () => {
     <div class="meter" aria-hidden="true"><div id="meter-fill"></div></div>
     <p id="noise" class="noise" hidden>⚠ ${esc(t().tooNoisy)}</p>
     <div class="transcript" id="transcript" aria-live="polite"><span class="interim" id="interim"></span></div>
-    ${!canListen && !session.sample ? `<textarea id="typed" class="typed" placeholder="Type what the doctor said…"></textarea>` : ''}
+    ${session.sample ? '' : `<textarea id="typed" class="typed" ${canListen ? 'hidden' : ''} placeholder="${state.lang === 'hi' ? 'डॉक्टर ने जो कहा, यहाँ लिखें…' : 'Type what the doctor said…'}"></textarea>
+    ${canListen ? `<button class="link" id="type-instead">${state.lang === 'hi' ? 'आवाज़ काम नहीं कर रही? टाइप करें' : 'Voice not working? Type instead'}</button>` : ''}`}
     <p class="hint center">${esc(t().sayDone)}</p>
     <button class="big primary" id="done-btn">■ ${esc(t().done)}</button>
     <div id="silence" class="overlay" hidden>
@@ -279,6 +300,8 @@ screen('recording', async () => {
   const stopRequested = new Promise((r) => { resolveStop = r; });
   const requestStop = () => { if (!stopped) { stopped = true; resolveStop(); } };
   $('#done-btn').addEventListener('click', requestStop);
+  const typeBtn = $('#type-instead');
+  if (typeBtn) typeBtn.addEventListener('click', () => { $('#typed').hidden = false; $('#typed').focus(); typeBtn.hidden = true; });
 
   let finals = [];
   let audio = null;
@@ -320,7 +343,9 @@ screen('recording', async () => {
         if (lvl > 0.8) { loudSince = loudSince || Date.now(); if (Date.now() - loudSince > 2000) showNoise(); } else loudSince = null;
       },
       onSilence: () => { $('#silence').hidden = false; beep(1); },
-      onError: () => toast('Microphone permission is needed', 'warn'),
+      onError: (err) => toast(err === 'not-allowed' || err === 'service-not-allowed'
+        ? (state.lang === 'hi' ? 'माइक की अनुमति चाहिए — ब्राउज़र सेटिंग में माइक चालू करें' : 'Microphone permission is needed — allow it in browser settings')
+        : (state.lang === 'hi' ? 'आवाज़ पहचान नहीं हो पा रही — इंटरनेट जाँचें, या नीचे टाइप करें' : 'Speech recognition is not working — check internet, or type below'), 'warn'),
     });
     session.recorder = rec;
     $('#sil-yes').addEventListener('click', requestStop);
@@ -329,6 +354,8 @@ screen('recording', async () => {
     const out = await rec.stop();
     finals = out.finals;
     audio = out.audio;
+    const typedText = (($('#typed') || {}).value || '').trim();
+    if (typedText) finals.push({ text: typedText, confidence: 0.9, startMs: 0, endMs: 0 });
   } else {
     await stopRequested;
     const typed = ($('#typed') || {}).value || '';
@@ -375,6 +402,10 @@ function medCard(m, i, current) {
   const flagTimes = m.missing.includes('times');
   const both = m.doctorConfirmed && m.patientConfirmed;
   const slots = (m.condition ? `<span class="chip need-chip">${esc(conditionText(m, state.lang))}</span>` : '') + m.times.map((s) => `<span class="chip">${esc(t().slots[s])}</span>`).join('');
+  if (!current) {
+    // other medicines collapse to one line, so the one being checked always fits on screen
+    return `<article class="card mini ${both ? 'ok' : ''}" data-i="${i}"><div class="card-top"><span class="num">${i + 1}</span><h3>${esc(m.name || m.suggestedName || m.heardAs)} <small>${esc(m.strength || '')}</small></h3>${both ? '<span class="tick">✓✓</span>' : ''}</div></article>`;
+  }
   return `
     <article class="card ${current ? 'current' : ''} ${both ? 'ok' : ''} ${flagName || flagDur || flagTimes ? 'flag' : ''}" data-i="${i}">
       <div class="card-top">
@@ -409,8 +440,10 @@ screen('readback', async (i = 0) => {
   }
   if (i >= meds.length) return screens.save();
   const m = meds[i];
+  const focusCard = () => { const c = $('.card.current'); if (c && i > 0) c.scrollIntoView({ block: 'start', behavior: 'instant' }); };
   let id = render(readbackShell(meds, i));
-  const rerender = () => { id = render(readbackShell(meds, i)); return id; };
+  focusCard();
+  const rerender = () => { id = render(readbackShell(meds, i)); focusCard(); return id; };
   const actions = () => $('#card-actions');
 
   // a) unclear name — ask, never guess
@@ -422,18 +455,14 @@ screen('readback', async (i = 0) => {
       <button class="big" id="n-again">🎙 ${esc(t().sayAgain)}</button>
       <input id="n-type" class="inline-input" placeholder="${state.lang === 'hi' ? 'या नाम टाइप करें' : 'or type the name'}" />`;
     $('#n-type').addEventListener('change', (e) => { if (e.target.value.trim()) { m.name = e.target.value.trim(); finishName(); } });
-    await say(q);
-    if (!alive(id)) return;
-    const ans = await awaitAnswer(id, { commands: ['yes', 'no'], buttons: { yes: $('#n-yes'), no: $('#n-again') }, freeText: true });
+    const ans = await awaitAnswer(id, { speak: q, commands: ['yes', 'no'], buttons: { yes: $('#n-yes'), no: $('#n-again') }, freeText: true });
     if (!alive(id)) return;
     if (ans.cmd === 'yes' && m.suggestedName) m.name = m.suggestedName;
     else {
       // the doctor may have already said the name in their answer
       let spoken = ans.by === 'voice' && ans.cmd !== 'no' ? ans.text : null;
       if (!spoken) {
-        await say(state.lang === 'hi' ? 'कृपया दवाई का नाम बोलिए।' : 'Please say the medicine name.');
-        if (!alive(id)) return;
-        const r = await awaitAnswer(id, { commands: [], freeText: true, tries: 3 });
+        const r = await awaitAnswer(id, { speak: state.lang === 'hi' ? 'कृपया दवाई का नाम बोलिए।' : 'Please say the medicine name.', commands: [], freeText: true, tries: 3 });
         if (!alive(id)) return;
         spoken = r.text;
       }
@@ -457,9 +486,7 @@ screen('readback', async (i = 0) => {
     if (!m.missing.includes(field) || m.askDoctor.includes(field)) continue;
     rerender();
     actions().innerHTML = `<button class="big" id="ask-later">${esc(t().askDoctorLater)}</button>`;
-    await say(field === 'duration' ? t().askDuration : t().askTimes);
-    if (!alive(id)) return;
-    const ans = await awaitAnswer(id, { commands: [], buttons: { later: $('#ask-later') }, freeText: true, tries: 2 });
+    const ans = await awaitAnswer(id, { speak: field === 'duration' ? t().askDuration : t().askTimes, commands: [], buttons: { later: $('#ask-later') }, freeText: true, tries: 2 });
     if (!alive(id)) return;
     const got = ans.text ? parseAttributes(ans.text, { partial: true }) : {};
     if (field === 'duration' && (got.durationDays || got.ongoing)) Object.assign(m, { durationDays: got.durationDays || null, ongoing: !!got.ongoing });
@@ -476,9 +503,7 @@ screen('readback', async (i = 0) => {
     actions().innerHTML = `
       <button class="big primary" id="d-ok">✓ ${esc(t().doctorOk)}</button>
       <button class="big" id="d-change">✎ ${esc(t().doctorChange)}</button>`;
-    await say(readbackText(m, i, state.lang));
-    if (!alive(id)) return;
-    const ans = await awaitAnswer(id, { commands: ['yes', 'no'], buttons: { yes: $('#d-ok'), no: $('#d-change') }, freeText: true });
+    const ans = await awaitAnswer(id, { speak: readbackText(m, i, state.lang), commands: ['yes', 'no'], buttons: { yes: $('#d-ok'), no: $('#d-change') }, freeText: true });
     if (!alive(id)) return;
     const correction = ans.text ? parseAttributes(ans.text, { partial: true }) : {};
     if (ans.cmd === 'yes' && !Object.keys(correction).length) {
@@ -498,9 +523,7 @@ screen('readback', async (i = 0) => {
       <button class="big primary" id="p-yes">✓ ${esc(t().yes)}</button>
       <button class="big" id="p-no">↺ ${esc(t().no)}</button>`;
     while (alive(id)) {
-      await say(`${t().askPatient(patientName())}`);
-      if (!alive(id)) return;
-      const ans = await awaitAnswer(id, { commands: ['yes', 'no'], buttons: { yes: $('#p-yes'), no: $('#p-no') } });
+      const ans = await awaitAnswer(id, { speak: `${t().askPatient(patientName())}`, commands: ['yes', 'no'], buttons: { yes: $('#p-yes'), no: $('#p-no') } });
       if (!alive(id)) return;
       if (ans.cmd === 'yes') { m.patientConfirmed = true; break; }
       // not understood: read it again, slower
@@ -550,9 +573,7 @@ function editCard(m, i, id) {
   $('#e-save').addEventListener('click', () => { apply(); m.doctorConfirmed = true; screens.readback(i); });
   // at the same time, listen for a spoken correction
   (async () => {
-    await say(t().sayCorrection);
-    if (!alive(id)) return;
-    const ans = await awaitAnswer(id, { commands: [], freeText: true, tries: 2, timeoutMs: 8000 });
+    const ans = await awaitAnswer(id, { speak: t().sayCorrection, commands: [], freeText: true, tries: 2, timeoutMs: 8000 });
     if (!alive(id) || !ans.text) return;
     const fix = parseAttributes(ans.text, { partial: true });
     const nameHit = bestMedicineMatch(ans.text.split(/\s+/).find((w) => bestMedicineMatch(w).score >= 0.85) || '');
@@ -574,9 +595,7 @@ screen('save', async () => {
       </div>
       <p class="fine">Demo: in production this links a health record via the ABDM network, only with the patient's consent.</p>
     </div>`));
-  await say(t().saveAsk);
-  if (!alive(id)) return;
-  const ans = await awaitAnswer(id, { commands: ['yes', 'no'], buttons: { yes: $('#s-yes'), no: $('#s-no') } });
+  const ans = await awaitAnswer(id, { speak: t().saveAsk, commands: ['yes', 'no'], buttons: { yes: $('#s-yes'), no: $('#s-no') } });
   if (!alive(id)) return;
   const confirmed = session.pending.meds.filter((m) => m.doctorConfirmed && m.patientConfirmed);
   if (ans.cmd === 'yes') {
