@@ -110,7 +110,7 @@ def run():
         pg.close()
 
         # 2. Recording errors are explained, and typing is offered
-        for mode, expect in [('not-allowed', 'अनुमति'), ('network', 'इंटरनेट')]:
+        for mode, expect in [('not-allowed', 'अनुमति'), ('network', 'इंटरनेट'), ('aborted', 'Google Chrome')]:
             print(f'\n[2] Recording when the browser reports "{mode}"')
             pg = new_page(b, fake(10, mode))
             signed_in(pg)

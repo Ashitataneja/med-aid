@@ -109,6 +109,8 @@ export const ERROR_HELP = {
   'audio-capture': { hi: 'माइक नहीं मिला या कोई और ऐप इसे इस्तेमाल कर रहा है। बाकी ऐप बंद करें।', en: 'No microphone found, or another app is using it. Close other apps.' },
   'language-not-supported': { hi: 'इस ब्राउज़र में हिंदी पहचान नहीं है — अंग्रेज़ी में सुन रही हूँ।', en: 'This browser cannot recognise Hindi — listening in English instead.' },
   'insecure': { hi: 'माइक सिर्फ़ https:// लिंक पर चलता है। GitHub Pages वाला लिंक खोलें, या कंप्यूटर पर localhost से।', en: 'The microphone only works on an https:// link. Open the GitHub Pages link, or localhost on the computer.' },
+  'browser-blocked': { hi: 'यह ब्राउज़र (जैसे Dia, Arc, Brave) Chrome जैसा दिखता है, पर इसमें Google की आवाज़-पहचान सेवा नहीं है। Med-Aid को Google Chrome, Safari या Edge में खोलें।', en: 'This browser (e.g. Dia, Arc, Brave) looks like Chrome but lacks Google’s speech service. Open Med-Aid in Google Chrome, Safari or Edge.' },
+  'aborted': { hi: 'आवाज़ पहचान शुरू होते ही बंद हो गई। यह ब्राउज़र (जैसे Dia, Arc, Brave) शायद Google की आवाज़-पहचान सेवा नहीं देता। Google Chrome, Safari या Edge में खोलें।', en: 'Speech recognition stopped as soon as it started. This browser (e.g. Dia, Arc, Brave) probably lacks Google’s speech service. Open in Google Chrome, Safari or Edge.' },
   'unsupported': { hi: 'इस ब्राउज़र में आवाज़ पहचान नहीं है। Google Chrome में खोलें।', en: 'This browser has no speech recognition. Open in Google Chrome.' },
 };
 
@@ -125,6 +127,7 @@ export function startConsultation(lang, { onInterim, onFinal, onSilence, onError
   let lastHeard = performance.now();
   let pendingStart = null;
   let failures = 0;
+  let abortedEarly = 0;
   let loc = locale(lang);
   const status = (x) => onStatus && onStatus(x);
 
@@ -139,10 +142,10 @@ export function startConsultation(lang, { onInterim, onFinal, onSilence, onError
     rec.continuous = true;
     rec.interimResults = true;
     rec.onstart = () => status('starting');
-    rec.onaudiostart = () => status('mic-on');
     rec.onspeechstart = () => status('hearing');
     rec.onresult = (e) => {
       failures = 0;
+      abortedEarly = 0;
       lastHeard = performance.now();
       status('hearing');
       let interim = '';
@@ -157,7 +160,11 @@ export function startConsultation(lang, { onInterim, onFinal, onSilence, onError
       }
       onInterim && onInterim(interim);
     };
+    let gotAudio = false;
+    rec.onaudiostart = () => { gotAudio = true; status('mic-on'); };
     rec.onerror = (e) => {
+      // "aborted" before the mic ever opened, again and again = the browser has no speech service
+      if (e.error === 'aborted' && !gotAudio) { abortedEarly++; if (abortedEarly === 3) { active = false; onError && onError('browser-blocked'); } return; }
       if (e.error === 'no-speech' || e.error === 'aborted') return; // normal pauses — just restart
       if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { active = false; onError && onError(e.error); return; }
       if (e.error === 'language-not-supported' && loc !== 'en-IN') { loc = 'en-IN'; onError && onError(e.error); return; }

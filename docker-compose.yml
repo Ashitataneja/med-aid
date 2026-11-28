@@ -1,0 +1,16 @@
+# Start with:  docker compose up
+# Works with no .env file — every variable has a safe default and the app runs in demo mode.
+services:
+  med-aid:
+    build: .
+    image: med-aid:latest
+    ports:
+      - "${PORT:-8080}:80"
+    environment:
+      ABDM_ENV: ${ABDM_ENV:-sandbox}
+      ABDM_BASE_URL: ${ABDM_BASE_URL:-}
+      ABDM_CLIENT_ID: ${ABDM_CLIENT_ID:-}
+      ABDM_CLIENT_SECRET: ${ABDM_CLIENT_SECRET:-}
+      SMS_API_KEY: ${SMS_API_KEY:-}
+      SPEECH_PROVIDER: ${SPEECH_PROVIDER:-browser}
+    restart: unless-stopped

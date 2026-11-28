@@ -5,6 +5,9 @@ import { parseConsultation, parseAttributes, matchCommand, missingFields, bestMe
 import { T, readbackText, instructionText, medName, conditionText } from './words.js';
 import { speak, stopSpeaking, listenOnce, abortListening, startConsultation, micTest, ERROR_HELP, canListen, beep, unlockAudio, voiceSettings, hasVoiceFor } from './speech.js';
 import * as abha from './abha.js';
+import { I } from './icons.js';
+
+const CONFIG = Object.assign({ abhaConfigured: false, smsConfigured: false, abhaEnv: 'sandbox' }, window.MEDAID_CONFIG || {});
 import { SAMPLE_CONSULTATION } from './sample.js';
 
 // ---------- state ----------
@@ -127,7 +130,7 @@ function awaitAnswer(id, { commands, buttons = {}, tries = 2, timeoutMs = 6000, 
 
 function showHeard(text) {
   const h = $('#heard');
-  if (h) { h.textContent = text ? `🗣 “${text}”` : ''; }
+  if (h) { h.textContent = text ? `“${text}”` : ''; }
 }
 
 // shared chrome around each screen
@@ -135,10 +138,10 @@ function shell(body, { title = '', back = null } = {}) {
   const p = profile();
   return `
     <header class="top">
-      ${back ? `<button class="ghost back" data-go="${back}" aria-label="${esc(t().back)}">←</button>` : '<span class="logo-dot" aria-hidden="true"></span>'}
+      ${back ? `<button class="ghost back" data-go="${back}" aria-label="${esc(t().back)}">${I.back()}</button>` : '<span class="logo-mark" aria-hidden="true">+</span>'}
       <div class="brand">Med-Aid${title ? `<small>${esc(title)}</small>` : ''}</div>
       <button class="ghost lang" id="lang-toggle" aria-label="Change language">${state.lang === 'hi' ? 'EN' : 'हिं'}</button>
-      ${p ? `<span class="abha-chip" title="${esc(p.abhaAddress)}">ABHA ✓</span>` : ''}
+      ${p ? `<span class="abha-chip ${CONFIG.abhaConfigured ? '' : 'abha-demo'}" title="${esc(p.abhaAddress)}">ABHA${CONFIG.abhaConfigured ? ' ✓' : ' · demo'}</span>` : ''}
     </header>
     <main class="screen">
       ${body}
@@ -147,7 +150,7 @@ function shell(body, { title = '', back = null } = {}) {
     </main>
     <div class="voicebar">
       <div id="listen-indicator" class="listen-indicator" hidden><span class="pulse"></span>${esc(t().listening)}</div>
-      <button id="listen-again" class="listen-again" hidden>🎙 ${state.lang === 'hi' ? 'बोलने के लिए दबाएँ' : 'Tap to speak'}</button>
+      <button id="listen-again" class="listen-again" hidden>${I.mic(22)} ${state.lang === 'hi' ? 'बोलने के लिए दबाएँ' : 'Tap to speak'}</button>
     </div>`;
 }
 
@@ -168,20 +171,28 @@ function screen(name, fn) { screens[name] = (...a) => { currentScreen = name; re
 // ---------- 1. sign in with ABHA (mocked) ----------
 
 screen('signin', () => {
+  const L = state.lang;
   render(`
     <main class="screen signin">
       <div class="hero">
-        <div class="hero-mark" aria-hidden="true">✚</div>
+        <div class="hero-mark" aria-hidden="true"><span class="cross"></span></div>
         <h1>Med-Aid</h1>
         <p class="tagline">${esc(t().appTagline)}</p>
       </div>
-      <h2>${esc(t().signInTitle)}</h2>
-      <label class="field">ABHA address
-        <input id="abha-addr" value="ramesh.kumar@abdm" autocomplete="off" />
-      </label>
-      <p class="hint">${esc(t().signInHint)}</p>
-      <button class="big primary" id="signin-btn">${esc(t().signIn)}</button>
-      <p class="fine">Prototype · ABHA sign-in is simulated · Not medical advice</p>
+      <ul class="values">
+        <li><span class="v-ico">${I.mic(22)}</span>${L === 'hi' ? 'डॉक्टर की बात रिकॉर्ड करे' : "Records the doctor's instructions"}</li>
+        <li><span class="v-ico">${I.check(22)}</span>${L === 'hi' ? 'डॉक्टर और आप दोनों पुष्टि करें' : 'Doctor and you both confirm'}</li>
+        <li><span class="v-ico">${I.bell(22)}</span>${L === 'hi' ? 'हर खुराक पर बोलकर याद दिलाए' : 'Speaks a reminder at every dose'}</li>
+      </ul>
+      <section class="signin-card">
+        <h2><span class="abha-badge">ABHA</span>${esc(t().signInTitle)}</h2>
+        <label class="field">${L === 'hi' ? 'ABHA पता' : 'ABHA address'}
+          <input id="abha-addr" value="ramesh.kumar@abdm" autocomplete="off" />
+        </label>
+        <p class="hint">${esc(t().signInHint)}</p>
+        <button class="big primary" id="signin-btn">${esc(t().signIn)}</button>
+      </section>
+      <p class="fine center">${CONFIG.abhaConfigured ? `ABHA: ${esc(CONFIG.abhaEnv)}` : 'ABHA key not set — demo sign-in'} · ${L === 'hi' ? 'प्रोटोटाइप · चिकित्सा सलाह नहीं' : 'Prototype · not medical advice'}</p>
     </main>`);
   $('#signin-btn').addEventListener('click', async (e) => {
     unlockAudio();
@@ -217,27 +228,69 @@ screen('language', async () => {
 
 // ---------- 3. home ----------
 
+const SLOT_HOURS = { morning: 8, afternoon: 14, night: 21 };
+const SLOT_ICON = { morning: I.sun, afternoon: I.noon, night: I.moon };
+
+function nextDose() {
+  const now = new Date();
+  const slots = Object.keys(SLOT_HOURS).filter((sl) => medsForSlot(sl).length);
+  if (!slots.length) return null;
+  const upcoming = slots.find((sl) => SLOT_HOURS[sl] * 60 > now.getHours() * 60 + now.getMinutes() && state.doseLog[logKey(sl)] !== 'taken');
+  return { slot: upcoming || slots[0], tomorrow: !upcoming };
+}
+
 screen('home', async () => {
+  const L = state.lang;
   const hasMeds = state.meds.length > 0;
+  const nd = hasMeds ? nextDose() : null;
+  const dateText = new Date().toLocaleDateString(L === 'hi' ? 'hi-IN' : 'en-IN', { weekday: 'long', day: 'numeric', month: 'long' });
+  const row = (go, icon, title, sub, disabled = false, extra = '') => `
+    <button class="row-btn" ${go ? `data-go="${go}"` : ''} ${extra} ${disabled ? 'disabled' : ''}>
+      <span class="row-ico">${icon}</span>
+      <span class="row-text"><strong>${esc(title)}</strong><small>${esc(sub)}</small></span>
+      <span class="row-chev">${I.chevron(20)}</span>
+    </button>`;
   const id = render(shell(`
-    <h1 class="greet">${esc(t().greeting(patientName()))}</h1>
+    <div class="greet-block">
+      <p class="date">${esc(dateText)}</p>
+      <h1 class="greet">${esc(t().greeting(patientName()))}</h1>
+    </div>
     ${canListen ? '' : `<p class="warn">${esc(t().noMic)}</p>`}
-    ${hasVoiceFor(state.lang) === false ? `<p class="warn">${state.lang === 'hi'
+    ${hasVoiceFor(state.lang) === false ? `<p class="warn">${L === 'hi'
       ? 'इस फ़ोन में हिंदी आवाज़ नहीं है, इसलिए Med-Aid बोल नहीं पाएगी। सेटिंग → भाषा → टेक्स्ट-टू-स्पीच → Google → हिंदी डाउनलोड करें। तब तक सब कुछ स्क्रीन पर लिखा दिखेगा।'
       : 'This phone has no voice for this language, so Med-Aid cannot speak. Settings → Languages → Text-to-speech → Google → download the voice. Meanwhile everything is shown on screen.'}</p>` : ''}
-    <button class="huge primary mic" id="record-btn"><span class="mic-icon" aria-hidden="true">🎙</span>${esc(t().record)}</button>
-    <div class="grid2">
-      <button class="big" data-go="schedule" ${hasMeds ? '' : 'disabled'}>⏰ ${esc(t().schedule)}</button>
-      <button class="big" data-go="ask" ${hasMeds ? '' : 'disabled'}>❓ ${esc(t().ask)}</button>
-      <button class="big" data-go="records">📁 ${esc(t().abhaRecord)}</button>
-      <button class="big demo" id="sample-btn">▶ ${esc(t().sample)}</button>
+    ${nd ? `
+    <button class="next-dose" data-go="schedule">
+      <span class="nd-ico">${SLOT_ICON[nd.slot](30)}</span>
+      <span class="nd-text">
+        <small>${L === 'hi' ? 'अगली खुराक' : 'Next dose'}${nd.tomorrow ? (L === 'hi' ? ' · कल' : ' · tomorrow') : ''}</small>
+        <strong>${esc(t().slots[nd.slot])} ${t().slotTimes[nd.slot]}</strong>
+        <span>${esc(medsForSlot(nd.slot).map((m) => m.name).join(', '))}</span>
+      </span>
+    </button>` : ''}
+    <button class="mic-hero" id="record-btn">
+      <span class="mic-circle">${I.mic(52)}</span>
+      <span class="mic-label">${esc(t().record)}</span>
+      <span class="mic-sub">${L === 'hi' ? 'डॉक्टर के सामने दबाएँ — वे बोलें, मैं लिख लूँगी' : 'Press in front of the doctor — they speak, I take note'}</span>
+    </button>
+    <div class="rows">
+      ${row('schedule', I.clock(), t().schedule, hasMeds ? `${state.meds.length} ${L === 'hi' ? 'दवाइयाँ' : 'medicines'}` : (L === 'hi' ? 'पहले डॉक्टर की बात रिकॉर्ड करें' : 'Record a consultation first'), !hasMeds)}
+      ${row('ask', I.ask(), t().ask, t().askHint, !hasMeds)}
+      ${row('records', I.folder(), t().abhaRecord, CONFIG.abhaConfigured ? (L === 'hi' ? 'ABHA से जुड़ा' : 'Linked to ABHA') : (L === 'hi' ? 'डेमो मोड — ABHA key not set' : 'Demo mode — ABHA key not set'))}
     </div>
-    <button class="link" data-go="mictest">🎙 ${state.lang === 'hi' ? 'माइक जाँचें' : 'Test the microphone'}</button>
-    <button class="link" id="reset-btn">${esc(t().reset)}</button>`));
+    <button class="demo-row" id="sample-btn">${I.play(20)} <span><strong>${esc(t().sample)}</strong><small>${L === 'hi' ? 'बिना डॉक्टर के पूरा फ़्लो देखें' : 'See the whole flow without a doctor'}</small></span></button>
+    <div class="foot">
+      <span class="pill-status ${CONFIG.abhaConfigured ? 'on' : ''}">ABHA: ${CONFIG.abhaConfigured ? 'connected' : 'key not set'}</span>
+      <span class="pill-status ${CONFIG.smsConfigured ? 'on' : ''}">${L === 'hi' ? 'परिवार SMS' : 'Family SMS'}: ${CONFIG.smsConfigured ? 'on' : 'key not set'}</span>
+    </div>
+    <div class="foot">
+      <button class="link" data-go="mictest">${L === 'hi' ? 'माइक जाँचें' : 'Test the microphone'}</button>
+      <button class="link" id="reset-btn">${esc(t().reset)}</button>
+    </div>`));
   $('#record-btn').addEventListener('click', () => { session.sample = false; screens.consent(); });
   $('#sample-btn').addEventListener('click', () => { session.sample = true; screens.consent(); });
   $('#reset-btn').addEventListener('click', () => { abha.resetAll(); location.reload(); });
-  await say(t().greeting(patientName()));
+  await speak(t().greeting(patientName()), state.lang); // greeting is already on screen — no bubble
   if (!alive(id)) return;
 });
 
@@ -247,10 +300,10 @@ screen('consent', async () => {
   unlockAudio();
   const id = render(shell(`
     <div class="center-block">
-      <div class="consent-icon" aria-hidden="true">🩺</div>
+      <div class="consent-icon" aria-hidden="true">${I.steth(44)}</div>
       <p class="question">${esc(t().consentAsk)}</p>
       <div class="row">
-        <button class="big primary" id="c-yes">✓ ${esc(t().consentGiven)}</button>
+        <button class="big primary" id="c-yes">${I.check()} ${esc(t().consentGiven)}</button>
         <button class="big" id="c-no">${esc(t().no)}</button>
       </div>
     </div>`, { back: 'home' }));
@@ -265,15 +318,16 @@ screen('consent', async () => {
 screen('recording', async () => {
   const id = render(shell(`
     <div class="rec-head"><span class="rec-dot"></span><strong>${esc(t().recording)}</strong><span id="rec-time">0:00</span></div>
-    ${session.sample ? '' : `<p id="mic-status" class="mic-status">⏳ ${state.lang === 'hi' ? 'माइक चालू हो रहा है…' : 'Starting the microphone…'}</p>`}
+    <div class="orb-wrap"><div id="rec-orb" class="orb ${session.sample ? 'hearing' : ''}"><span class="orb-ring"></span><span class="orb-ring r2"></span><span class="orb-core">${I.mic(44)}</span></div></div>
+    ${session.sample ? '' : `<p id="mic-status" class="mic-status">${state.lang === 'hi' ? 'माइक चालू हो रहा है…' : 'Starting the microphone…'}</p>`}
     <p id="mic-error" class="warn" hidden></p>
-    <p id="noise" class="noise" hidden>⚠ ${esc(t().tooNoisy)}</p>
+    <p id="noise" class="noise" hidden>${esc(t().tooNoisy)}</p>
     <div class="transcript" id="transcript" aria-live="polite"><span class="interim" id="interim"></span></div>
     ${session.sample ? '' : `<textarea id="typed" class="typed" ${canListen ? 'hidden' : ''} placeholder="${state.lang === 'hi' ? 'डॉक्टर ने जो कहा, यहाँ लिखें…' : 'Type what the doctor said…'}"></textarea>
     ${canListen ? `<button class="link" id="type-instead">${state.lang === 'hi' ? 'आवाज़ काम नहीं कर रही? टाइप करें' : 'Voice not working? Type instead'}</button>` : ''}
-    <button class="link" data-go="mictest">🎙 ${state.lang === 'hi' ? 'माइक जाँचें' : 'Test the microphone'}</button>`}
+    <button class="link" data-go="mictest">${state.lang === 'hi' ? 'माइक जाँचें' : 'Test the microphone'}</button>`}
     <p class="hint center">${esc(t().sayDone)}</p>
-    <button class="big primary" id="done-btn">■ ${esc(t().done)}</button>
+    <button class="big primary" id="done-btn">${I.stop()} ${esc(t().done)}</button>
     <div id="silence" class="overlay" hidden>
       <div class="sheet"><p class="question">${esc(t().silenceAsk)}</p>
         <div class="row"><button class="big primary" id="sil-yes">${esc(t().yes)}</button><button class="big" id="sil-no">${esc(t().no)}</button></div>
@@ -326,12 +380,15 @@ screen('recording', async () => {
     const statusEl = $('#mic-status');
     const L = state.lang;
     const STATUS = {
-      starting: L === 'hi' ? '⏳ माइक चालू हो रहा है…' : '⏳ Starting the microphone…',
-      'mic-on': L === 'hi' ? '🎙 माइक चालू है — डॉक्टर साहब, बोलिए' : '🎙 Microphone on — doctor, please speak',
-      hearing: L === 'hi' ? '🟢 आवाज़ सुनाई दे रही है' : '🟢 Hearing speech',
+      starting: L === 'hi' ? 'माइक चालू हो रहा है…' : 'Starting the microphone…',
+      'mic-on': L === 'hi' ? 'माइक चालू है — डॉक्टर साहब, बोलिए' : 'Microphone on — doctor, please speak',
+      hearing: L === 'hi' ? 'आवाज़ सुनाई दे रही है' : 'Hearing speech',
     };
     const rec = startConsultation(state.lang, {
-      onStatus: (x) => { if (statusEl && STATUS[x]) { statusEl.textContent = STATUS[x]; statusEl.className = 'mic-status ' + x; } },
+      onStatus: (x) => {
+        if (statusEl && STATUS[x]) { statusEl.textContent = STATUS[x]; statusEl.className = 'mic-status ' + x; }
+        const orb = $('#rec-orb'); if (orb) orb.className = 'orb ' + x;
+      },
       onInterim: (x) => { interimEl.textContent = x; },
       onFinal: (item) => {
         if (matchCommand(item.text, ['done'])) {
@@ -348,7 +405,8 @@ screen('recording', async () => {
       onError: (err) => {
         const help = ERROR_HELP[err] || { hi: `आवाज़ पहचान में दिक्कत (${err})। नीचे टाइप कर सकते हैं।`, en: `Speech recognition problem (${err}). You can type below.` };
         const box = $('#mic-error');
-        if (box) { box.textContent = '⚠ ' + help[state.lang]; box.hidden = false; }
+        if (box) { box.textContent = help[state.lang]; box.hidden = false; }
+        const orb = $('#rec-orb'); if (orb && err !== 'language-not-supported') orb.className = 'orb off';
         if (err !== 'language-not-supported') {
           if (statusEl) statusEl.hidden = true;
           const typed = $('#typed'); if (typed) typed.hidden = false;
@@ -409,14 +467,14 @@ function medCard(m, i, current) {
   const slots = (m.condition ? `<span class="chip need-chip">${esc(conditionText(m, state.lang))}</span>` : '') + m.times.map((s) => `<span class="chip">${esc(t().slots[s])}</span>`).join('');
   if (!current) {
     // other medicines collapse to one line, so the one being checked always fits on screen
-    return `<article class="card mini ${both ? 'ok' : ''}" data-i="${i}"><div class="card-top"><span class="num">${i + 1}</span><h3>${esc(m.name || m.suggestedName || m.heardAs)} <small>${esc(m.strength || '')}</small></h3>${both ? '<span class="tick">✓✓</span>' : ''}</div></article>`;
+    return `<article class="card mini ${both ? 'ok' : ''}" data-i="${i}"><div class="card-top"><span class="num">${i + 1}</span><h3>${esc(m.name || m.suggestedName || m.heardAs)} <small>${esc(m.strength || '')}</small></h3>${both ? `<span class="tick">${I.check(20)}</span>` : ''}</div></article>`;
   }
   return `
     <article class="card ${current ? 'current' : ''} ${both ? 'ok' : ''} ${flagName || flagDur || flagTimes ? 'flag' : ''}" data-i="${i}">
       <div class="card-top">
         <span class="num">${i + 1}</span>
         <h3 class="${flagName ? 'amber' : ''}">${esc(m.name || m.suggestedName || m.heardAs)}${flagName ? ' ?' : ''} <small>${esc(m.strength || '')}</small></h3>
-        ${both ? '<span class="tick">✓✓</span>' : ''}
+        ${both ? `<span class="tick">${I.check(20)}</span>` : ''}
       </div>
       <div class="chips">${slots}
         ${m.food !== 'any' ? `<span class="chip food">${esc({ after: state.lang === 'hi' ? 'खाने के बाद' : 'after food', before: state.lang === 'hi' ? 'खाने से पहले' : 'before food', empty_stomach: state.lang === 'hi' ? 'खाली पेट' : 'empty stomach' }[m.food])}</span>` : ''}
@@ -456,8 +514,8 @@ screen('readback', async (i = 0) => {
     rerender();
     const q = m.suggestedName ? t().askName(m.suggestedName) : t().askNameUnknown(m.heardAs);
     actions().innerHTML = `
-      ${m.suggestedName ? `<button class="big primary" id="n-yes">✓ ${esc(t().yesName)}</button>` : ''}
-      <button class="big" id="n-again">🎙 ${esc(t().sayAgain)}</button>
+      ${m.suggestedName ? `<button class="big primary" id="n-yes">${I.check()} ${esc(t().yesName)}</button>` : ''}
+      <button class="big" id="n-again">${I.mic()} ${esc(t().sayAgain)}</button>
       <input id="n-type" class="inline-input" placeholder="${state.lang === 'hi' ? 'या नाम टाइप करें' : 'or type the name'}" />`;
     $('#n-type').addEventListener('change', (e) => { if (e.target.value.trim()) { m.name = e.target.value.trim(); finishName(); } });
     const ans = await awaitAnswer(id, { speak: q, commands: ['yes', 'no'], buttons: { yes: $('#n-yes'), no: $('#n-again') }, freeText: true });
@@ -506,8 +564,8 @@ screen('readback', async (i = 0) => {
   if (!m.doctorConfirmed) {
     $('#step-doc').classList.add('active');
     actions().innerHTML = `
-      <button class="big primary" id="d-ok">✓ ${esc(t().doctorOk)}</button>
-      <button class="big" id="d-change">✎ ${esc(t().doctorChange)}</button>`;
+      <button class="big primary" id="d-ok">${I.check()} ${esc(t().doctorOk)}</button>
+      <button class="big" id="d-change">${I.edit()} ${esc(t().doctorChange)}</button>`;
     const ans = await awaitAnswer(id, { speak: readbackText(m, i, state.lang), commands: ['yes', 'no'], buttons: { yes: $('#d-ok'), no: $('#d-change') }, freeText: true });
     if (!alive(id)) return;
     const correction = ans.text ? parseAttributes(ans.text, { partial: true }) : {};
@@ -525,8 +583,8 @@ screen('readback', async (i = 0) => {
     $('#step-doc').classList.add('done');
     $('#step-pat').classList.add('active');
     actions().innerHTML = `
-      <button class="big primary" id="p-yes">✓ ${esc(t().yes)}</button>
-      <button class="big" id="p-no">↺ ${esc(t().no)}</button>`;
+      <button class="big primary" id="p-yes">${I.check()} ${esc(t().yes)}</button>
+      <button class="big" id="p-no">${esc(t().no)}</button>`;
     while (alive(id)) {
       const ans = await awaitAnswer(id, { speak: `${t().askPatient(patientName())}`, commands: ['yes', 'no'], buttons: { yes: $('#p-yes'), no: $('#p-no') } });
       if (!alive(id)) return;
@@ -557,7 +615,7 @@ function editCard(m, i, id) {
       <div class="toggles">${slotBtns}</div>
       <div class="toggles">${foodBtns}</div>
       <label>${L === 'hi' ? 'कितने दिन (0 = लगातार)' : 'Days (0 = ongoing)'} <input id="e-days" type="number" min="0" value="${m.ongoing ? 0 : m.durationDays || ''}" /></label>
-      <button class="big primary" id="e-save">✓ ${esc(t().doctorOk)}</button>
+      <button class="big primary" id="e-save">${I.check()} ${esc(t().doctorOk)}</button>
     </div>`;
   const card = $('#card-actions');
   card.addEventListener('click', (e) => {
@@ -595,10 +653,10 @@ screen('save', async () => {
       <div class="abha-logo" aria-hidden="true">ABHA</div>
       <p class="question">${esc(t().saveAsk)}</p>
       <div class="row">
-        <button class="big primary" id="s-yes">✓ ${esc(t().yes)}</button>
+        <button class="big primary" id="s-yes">${I.check()} ${esc(t().yes)}</button>
         <button class="big" id="s-no">${esc(t().no)}</button>
       </div>
-      <p class="fine">Demo: in production this links a health record via the ABDM network, only with the patient's consent.</p>
+      <p class="fine">${CONFIG.abhaConfigured ? "Links a health record via the ABDM network, only with the patient's consent." : 'ABHA key not set — demo mode: the record is kept on this phone. With ABDM keys it links to the real ABHA record, only with consent.'}</p>
     </div>`));
   const ans = await awaitAnswer(id, { speak: t().saveAsk, commands: ['yes', 'no'], buttons: { yes: $('#s-yes'), no: $('#s-no') } });
   if (!alive(id)) return;
@@ -607,7 +665,7 @@ screen('save', async () => {
     app.querySelector('.center-block').innerHTML = `<div class="spinner"></div><p class="question">${esc(t().saving)}</p>`;
     const rec = await abha.saveRecord({ meds: confirmed, transcript: session.pending.transcript, recordedAt: session.pending.recordedAt });
     if (!alive(id)) return;
-    app.querySelector('.center-block').innerHTML = `<div class="big-tick">✓</div><p class="question">${esc(t().saved)}</p><p class="mono">${esc(rec.recordId)}</p>`;
+    app.querySelector('.center-block').innerHTML = `<div class="big-tick">${I.check(52)}</div><p class="question">${esc(t().saved)}</p><p class="mono">${esc(rec.recordId)}</p>`;
     await say(t().saved);
   } else {
     await say(t().savedLocal);
@@ -638,18 +696,18 @@ screen('schedule', async () => {
       return `<section class="slot">
         <div class="slot-head"><h3>${esc(t().slots[s])} <span class="time">${t().slotTimes[s]}</span></h3><span class="status ${status}">${esc(t().status[status])}</span></div>
         <ul>${medsForSlot(s).map((m) => `<li><strong>${esc(medName(m))}</strong> — ${esc(instructionText({ ...m, times: [] }, state.lang))}</li>`).join('')}</ul>
-        <button class="mid" data-ring="${s}">🔔 ${esc(t().ringNow)}</button>
+        <button class="mid" data-ring="${s}">${I.bell(20)} ${esc(t().ringNow)}</button>
       </section>`;
     }).join('')}
     ${asNeeded.length ? `<section class="slot needed"><h3>${state.lang === 'hi' ? 'ज़रूरत होने पर' : 'When needed'}</h3><ul>${asNeeded.map((m) => `<li><strong>${esc(medName(m))}</strong> — ${esc(instructionText(m, state.lang))}</li>`).join('')}</ul></section>` : ''}
     <div class="grid2">
-      <button class="big primary" data-go="ask">❓ ${esc(t().ask)}</button>
+      <button class="big primary" data-go="ask">${I.ask()} ${esc(t().ask)}</button>
       <button class="big" data-go="home">${esc(t().home)}</button>
     </div>`, { back: 'home' }));
   app.querySelectorAll('[data-ring]').forEach((b) => b.addEventListener('click', () => {
     unlockAudio();
     b.disabled = true;
-    b.textContent = '⏳ 10…';
+    b.textContent = '10…';
     setTimeout(() => ringAlarm(b.dataset.ring, 1), 10000);
   }));
 });
@@ -675,16 +733,17 @@ async function ringAlarm(slot, attempt) {
   const id = render(`
     <div class="alarm" role="alertdialog" aria-label="Medicine alarm">
       <div class="alarm-time">${t().slotTimes[slot]} · ${esc(t().slots[slot])}</div>
-      <h1>💊 ${esc(patientName())}${state.lang === 'hi' ? ' जी' : ''}</h1>
+      <div class="alarm-icon">${I.bell(40)}</div>
+      <h1>${esc(patientName())}${state.lang === 'hi' ? ' जी' : ''}</h1>
       <ul class="alarm-meds">${meds.map((m) => `<li><strong>${esc(medName(m))}</strong><span>${esc(instructionText({ ...m, times: [] }, state.lang))}</span></li>`).join('')}</ul>
       <p id="bubble" class="bubble show alarm-bubble" aria-live="assertive"></p>
       <p id="heard" class="heard"></p>
       <div id="listen-indicator" class="listen-indicator" hidden><span class="pulse"></span>${esc(t().listening)}</div>
       <p class="hint">${esc(t().alarmPrompt)}</p>
-      <button class="huge taken-btn" id="a-taken">✓ ${esc(t().taken)}</button>
+      <button class="huge taken-btn" id="a-taken">${I.check(40)} ${esc(t().taken)}</button>
       <div class="row">
-        <button class="big" id="a-later">⏱ ${esc(t().later)}</button>
-        <button class="big" id="a-stop">✕ ${esc(t().stop)}</button>
+        <button class="big" id="a-later">${I.snooze()} ${esc(t().later)}</button>
+        <button class="big" id="a-stop">${I.x()} ${esc(t().stop)}</button>
       </div>
       ${attempt > 1 ? `<p class="fine">${state.lang === 'hi' ? 'दूसरी बार याद दिला रही हूँ' : 'Second reminder'}</p>` : ''}
     </div>`);
@@ -738,7 +797,7 @@ async function ringAlarm(slot, attempt) {
   } else {
     state.doseLog[logKey(slot)] = 'unknown';
     save();
-    toast(t().caregiverAlert(patientName(), t().slots[slot]), 'info');
+    toast(t().caregiverAlert(patientName(), t().slots[slot]) + (CONFIG.smsConfigured ? '' : ' (SMS key not set — shown here only)'), 'info');
   }
   if (alive(id)) screens.schedule();
 }
@@ -769,7 +828,7 @@ screen('ask', async () => {
   const id = render(shell(`
     <h2>${esc(t().ask)}</h2>
     <p class="hint">${esc(t().askHint)}</p>
-    <button class="huge primary mic" id="ask-btn"><span class="mic-icon" aria-hidden="true">🎙</span>${esc(t().ask)}</button>
+    <button class="mic-hero" id="ask-btn"><span class="mic-circle">${I.mic(48)}</span><span class="mic-label">${esc(t().ask)}</span></button>
     <form id="ask-form" class="ask-form"><input id="ask-text" placeholder="${state.lang === 'hi' ? 'या यहाँ लिखें' : 'or type here'}" /><button class="mid">→</button></form>
     <div class="grid2"><button class="big" data-go="schedule">⏰ ${esc(t().schedule)}</button><button class="big" data-go="home">${esc(t().home)}</button></div>`, { back: 'home' }));
   $('#ask-btn').addEventListener('click', async () => {
@@ -801,9 +860,9 @@ function answer(question) {
 screen('mictest', () => {
   const L = state.lang;
   const id = render(shell(`
-    <h2>🎙 ${L === 'hi' ? 'माइक जाँचें' : 'Microphone test'}</h2>
+    <h2>${L === 'hi' ? 'माइक जाँचें' : 'Microphone test'}</h2>
     <p class="hint">${L === 'hi' ? 'बटन दबाएँ और 8 सेकंड तक कुछ भी बोलें, जैसे “एक दो तीन”।' : 'Press the button and say anything for 8 seconds, e.g. “one two three”.'}</p>
-    <button class="big primary" id="mt-go">▶ ${L === 'hi' ? 'जाँच शुरू करें' : 'Start test'}</button>
+    <button class="big primary" id="mt-go">${I.play()} ${L === 'hi' ? 'जाँच शुरू करें' : 'Start test'}</button>
     <div id="mt-result" class="mt-result" hidden></div>
     <ol id="mt-log" class="mt-log"></ol>
     <button class="big" data-go="home">${esc(t().home)}</button>`, { back: 'home' }));
