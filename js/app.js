@@ -45,6 +45,7 @@ function render(html) {
   stopSpeaking();
   app.innerHTML = html;
   window.scrollTo(0, 0);
+  app.scrollTop = 0;
   return flow;
 }
 const alive = (id) => id === flow;
@@ -326,6 +327,7 @@ screen('recording', async () => {
     ${session.sample ? '' : `<textarea id="typed" class="typed" ${canListen ? 'hidden' : ''} placeholder="${state.lang === 'hi' ? 'डॉक्टर ने जो कहा, यहाँ लिखें…' : 'Type what the doctor said…'}"></textarea>
     ${canListen ? `<button class="link" id="type-instead">${state.lang === 'hi' ? 'आवाज़ काम नहीं कर रही? टाइप करें' : 'Voice not working? Type instead'}</button>` : ''}
     <button class="link" data-go="mictest">${state.lang === 'hi' ? 'माइक जाँचें' : 'Test the microphone'}</button>`}
+    ${session.sample ? '' : `<details class="rec-details"><summary>${state.lang === 'hi' ? 'तकनीकी जानकारी' : 'Details'}</summary><ol id="rec-log" class="mt-log"></ol></details>`}
     <p class="hint center">${esc(t().sayDone)}</p>
     <button class="big primary" id="done-btn">${I.stop()} ${esc(t().done)}</button>
     <div id="silence" class="overlay" hidden>
@@ -385,6 +387,14 @@ screen('recording', async () => {
       hearing: L === 'hi' ? 'आवाज़ सुनाई दे रही है' : 'Hearing speech',
     };
     const rec = startConsultation(state.lang, {
+      onEvent: (name, data) => {
+        const log = $('#rec-log');
+        if (!log) return;
+        const li = document.createElement('li');
+        li.textContent = `${((Date.now() - started) / 1000).toFixed(1)}s ${name}${data ? ': ' + data : ''}`;
+        log.appendChild(li);
+        while (log.children.length > 40) log.removeChild(log.firstChild);
+      },
       onStatus: (x) => {
         if (statusEl && STATUS[x]) { statusEl.textContent = STATUS[x]; statusEl.className = 'mic-status ' + x; }
         const orb = $('#rec-orb'); if (orb) orb.className = 'orb ' + x;
@@ -406,8 +416,10 @@ screen('recording', async () => {
         const help = ERROR_HELP[err] || { hi: `आवाज़ पहचान में दिक्कत (${err})। नीचे टाइप कर सकते हैं।`, en: `Speech recognition problem (${err}). You can type below.` };
         const box = $('#mic-error');
         if (box) { box.textContent = help[state.lang]; box.hidden = false; }
-        const orb = $('#rec-orb'); if (orb && err !== 'language-not-supported') orb.className = 'orb off';
-        if (err !== 'language-not-supported') {
+        const soft = ['language-not-supported', 'no-words', 'no-words-again'].includes(err);
+        const orb = $('#rec-orb'); if (orb && !soft) orb.className = 'orb off';
+        if (soft && err !== 'language-not-supported') { const typed = $('#typed'); if (typed) typed.hidden = false; }
+        if (!soft) {
           if (statusEl) statusEl.hidden = true;
           const typed = $('#typed'); if (typed) typed.hidden = false;
           const tb = $('#type-instead'); if (tb) tb.hidden = true;

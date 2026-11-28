@@ -353,3 +353,18 @@ body.listening .mic-circle { background: var(--saffron); box-shadow: 0 0 0 12px 
 .hero-mark .cross::before, .hero-mark .cross::after { content: ''; position: absolute; background: #fff; border-radius: 6px; }
 .hero-mark .cross::before { left: 14px; top: 0; width: 12px; height: 40px; }
 .hero-mark .cross::after { top: 14px; left: 0; width: 40px; height: 12px; }
+
+/* desktop phone frame: one fixed size on every screen; content scrolls inside */
+@media (min-width: 720px) {
+  html, body { height: 100%; }
+  body { padding: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+  .app {
+    width: 430px; max-width: 430px; flex: none;
+    height: min(880px, calc(100vh - 48px)); height: min(880px, calc(100dvh - 48px)); min-height: 0;
+    overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-width: none;
+  }
+  .app::-webkit-scrollbar { display: none; }
+  .alarm { min-height: 100%; border-radius: 0; }
+}
+.rec-details { font-size: 0.85rem; color: var(--muted); }
+.rec-details summary { cursor: pointer; font-weight: 700; padding: 6px 0; }

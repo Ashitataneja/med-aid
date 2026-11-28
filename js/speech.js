@@ -111,6 +111,8 @@ export const ERROR_HELP = {
   'insecure': { hi: 'माइक सिर्फ़ https:// लिंक पर चलता है। GitHub Pages वाला लिंक खोलें, या कंप्यूटर पर localhost से।', en: 'The microphone only works on an https:// link. Open the GitHub Pages link, or localhost on the computer.' },
   'browser-blocked': { hi: 'यह ब्राउज़र (जैसे Dia, Arc, Brave) Chrome जैसा दिखता है, पर इसमें Google की आवाज़-पहचान सेवा नहीं है। Med-Aid को Google Chrome, Safari या Edge में खोलें।', en: 'This browser (e.g. Dia, Arc, Brave) looks like Chrome but lacks Google’s speech service. Open Med-Aid in Google Chrome, Safari or Edge.' },
   'aborted': { hi: 'आवाज़ पहचान शुरू होते ही बंद हो गई। यह ब्राउज़र (जैसे Dia, Arc, Brave) शायद Google की आवाज़-पहचान सेवा नहीं देता। Google Chrome, Safari या Edge में खोलें।', en: 'Speech recognition stopped as soon as it started. This browser (e.g. Dia, Arc, Brave) probably lacks Google’s speech service. Open in Google Chrome, Safari or Edge.' },
+  'no-words': { hi: 'माइक आवाज़ सुन रहा है, पर शब्द नहीं आ रहे। जाँचें: (1) Chrome सेटिंग → माइक्रोफ़ोन में सही माइक चुना हो (जैसे MacBook माइक, ब्लूटूथ हेडफ़ोन नहीं), (2) इंटरनेट चालू हो, (3) साफ़ और पास से बोलें। या नीचे टाइप करें।', en: 'The mic hears sound but no words come back. Check: (1) Chrome Settings → Microphone uses the right mic (e.g. the MacBook mic, not Bluetooth headphones), (2) internet is on, (3) speak clearly and close. Or type below.' },
+  'no-words-again': { hi: 'कुछ देर से शब्द नहीं आ रहे। पास से, साफ़ बोलें — या नीचे टाइप करें।', en: 'No words for a while. Speak closer and clearly — or type below.' },
   'unsupported': { hi: 'इस ब्राउज़र में आवाज़ पहचान नहीं है। Google Chrome में खोलें।', en: 'This browser has no speech recognition. Open in Google Chrome.' },
 };
 
@@ -120,7 +122,7 @@ export const ERROR_HELP = {
  * time (to save audio) makes recognition fail silently on many phones.
  * onStatus reports what the browser is doing: 'starting', 'mic-on', 'hearing', or an error code.
  */
-export function startConsultation(lang, { onInterim, onFinal, onSilence, onError, onStatus }) {
+export function startConsultation(lang, { onInterim, onFinal, onSilence, onError, onStatus, onEvent }) {
   const finals = []; // { text, startMs, endMs, confidence }
   const t0 = performance.now();
   let active = true;
@@ -130,6 +132,10 @@ export function startConsultation(lang, { onInterim, onFinal, onSilence, onError
   let abortedEarly = 0;
   let loc = locale(lang);
   const status = (x) => onStatus && onStatus(x);
+  const ev = (name, data) => onEvent && onEvent(name, data);
+  let sessions = 0;
+  let resultsSeen = 0;
+  let speechSince = null;
 
   if (!window.isSecureContext) { active = false; setTimeout(() => onError && onError('insecure'), 0); }
   else if (!canListen) { active = false; setTimeout(() => onError && onError('unsupported'), 0); }
@@ -141,9 +147,13 @@ export function startConsultation(lang, { onInterim, onFinal, onSilence, onError
     rec.lang = loc;
     rec.continuous = true;
     rec.interimResults = true;
-    rec.onstart = () => status('starting');
-    rec.onspeechstart = () => status('hearing');
+    sessions++;
+    rec.onstart = () => { ev('start', `#${sessions} ${loc}`); };
+    rec.onspeechstart = () => { ev('speechstart'); status('hearing'); if (speechSince === null) speechSince = performance.now(); };
     rec.onresult = (e) => {
+      resultsSeen++;
+      speechSince = null;
+      ev('result', e.results[e.results.length - 1][0].transcript.slice(0, 40));
       failures = 0;
       abortedEarly = 0;
       lastHeard = performance.now();
@@ -161,8 +171,9 @@ export function startConsultation(lang, { onInterim, onFinal, onSilence, onError
       onInterim && onInterim(interim);
     };
     let gotAudio = false;
-    rec.onaudiostart = () => { gotAudio = true; status('mic-on'); };
+    rec.onaudiostart = () => { gotAudio = true; ev('audiostart'); status('mic-on'); };
     rec.onerror = (e) => {
+      ev('error', e.error);
       // "aborted" before the mic ever opened, again and again = the browser has no speech service
       if (e.error === 'aborted' && !gotAudio) { abortedEarly++; if (abortedEarly === 3) { active = false; onError && onError('browser-blocked'); } return; }
       if (e.error === 'no-speech' || e.error === 'aborted') return; // normal pauses — just restart
@@ -172,17 +183,25 @@ export function startConsultation(lang, { onInterim, onFinal, onSilence, onError
       if (failures === 3) onError && onError(e.error); // e.g. 'network', 'audio-capture' — tell the user once
     };
     // Chrome ends continuous recognition after a pause — restart while recording.
-    rec.onend = () => { if (active) setTimeout(startRec, failures > 2 ? 1500 : 250); };
+    rec.onend = () => { ev('end'); if (active) setTimeout(startRec, failures > 2 ? 1500 : 250); };
     try { rec.start(); } catch (e) {
       // the previous recogniser may still be closing — try again shortly
+      ev('start-failed', e.message);
       setTimeout(startRec, 400);
     }
   }
   // give any earlier listening a moment to release the mic
   setTimeout(startRec, 350);
 
+  let warnedNoWords = false;
   const silenceTimer = setInterval(() => {
-    if (active && performance.now() - lastHeard > 10000) { lastHeard = performance.now(); onSilence && onSilence(); }
+    // silence = no words AND no speech detected (if speech is detected, the no-words warning handles it)
+    if (active && speechSince === null && performance.now() - lastHeard > 10000) { lastHeard = performance.now(); onSilence && onSilence(); }
+    // speech detected for 10 s but no words came back from the recogniser
+    if (active && !warnedNoWords && speechSince !== null && performance.now() - speechSince > 10000) {
+      warnedNoWords = true;
+      onError && onError(resultsSeen ? 'no-words-again' : 'no-words');
+    }
   }, 1000);
 
   return {
