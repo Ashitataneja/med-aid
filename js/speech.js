@@ -101,73 +101,50 @@ export function listenOnce(lang = 'hi', { timeoutMs = 6000, onInterim } = {}) {
 
 // ---------- recording the consultation ----------
 
+/** Plain-language meaning of each speech-recognition error, and what to do. */
+export const ERROR_HELP = {
+  'not-allowed': { hi: 'माइक की अनुमति नहीं मिली। पता-बार में 🔒 दबाएँ → माइक्रोफ़ोन → अनुमति दें, फिर पेज रीलोड करें।', en: 'Microphone permission is blocked. Tap 🔒 in the address bar → Microphone → Allow, then reload.' },
+  'service-not-allowed': { hi: 'यह ब्राउज़र आवाज़ पहचान की अनुमति नहीं देता। Google Chrome में खोलें।', en: 'This browser does not allow speech recognition. Open in Google Chrome.' },
+  'network': { hi: 'आवाज़ पहचान के लिए इंटरनेट चाहिए (या यह ब्राउज़र, जैसे Brave, इसे रोकता है)। Chrome में, इंटरनेट के साथ खोलें।', en: 'Speech recognition needs internet (or this browser, e.g. Brave, blocks it). Use Chrome, online.' },
+  'audio-capture': { hi: 'माइक नहीं मिला या कोई और ऐप इसे इस्तेमाल कर रहा है। बाकी ऐप बंद करें।', en: 'No microphone found, or another app is using it. Close other apps.' },
+  'language-not-supported': { hi: 'इस ब्राउज़र में हिंदी पहचान नहीं है — अंग्रेज़ी में सुन रही हूँ।', en: 'This browser cannot recognise Hindi — listening in English instead.' },
+  'insecure': { hi: 'माइक सिर्फ़ https:// लिंक पर चलता है। GitHub Pages वाला लिंक खोलें, या कंप्यूटर पर localhost से।', en: 'The microphone only works on an https:// link. Open the GitHub Pages link, or localhost on the computer.' },
+  'unsupported': { hi: 'इस ब्राउज़र में आवाज़ पहचान नहीं है। Google Chrome में खोलें।', en: 'This browser has no speech recognition. Open in Google Chrome.' },
+};
+
 /**
- * Continuous recognition for the consultation, plus (where the device allows)
- * an audio recording of the doctor so each medicine's own words can be
- * replayed at dose time, and a sound-level meter for the "too noisy" warning.
+ * Continuous recognition for the consultation.
+ * Only speech recognition uses the microphone here — opening the mic a second
+ * time (to save audio) makes recognition fail silently on many phones.
+ * onStatus reports what the browser is doing: 'starting', 'mic-on', 'hearing', or an error code.
  */
-export function startConsultation(lang, { onInterim, onFinal, onLevel, onSilence, onError }) {
+export function startConsultation(lang, { onInterim, onFinal, onSilence, onError, onStatus }) {
   const finals = []; // { text, startMs, endMs, confidence }
   const t0 = performance.now();
   let active = true;
   let lastHeard = performance.now();
   let pendingStart = null;
-  let stream = null;
-  let recorder = null;
-  const chunks = [];
-  let audioCtx = null;
-  let levelTimer = null;
-
-  // Android Chrome can't record audio and recognise speech at the same time:
-  // there, skip the recording (and the doctor's-words replay) so recognition works.
-  const isAndroid = /Android/i.test(navigator.userAgent);
   let failures = 0;
-  const releaseMic = () => {
-    try { recorder && recorder.state !== 'inactive' && recorder.stop(); } catch (e) { /* ignore */ }
-    stream && stream.getTracks().forEach((t) => t.stop());
-    clearInterval(levelTimer);
-    stream = null; recorder = null;
-    onLevel && onLevel(null);
-  };
+  let loc = locale(lang);
+  const status = (x) => onStatus && onStatus(x);
 
-  // audio recording + level meter (optional — recognition works without it)
-  if (!isAndroid) (async () => {
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: { noiseSuppression: true, echoCancellation: true } });
-      if (!active) { stream.getTracks().forEach((t) => t.stop()); return; }
-      if (window.MediaRecorder) {
-        recorder = new MediaRecorder(stream);
-        recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
-        recorder.start(1000);
-      }
-      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-      const analyser = audioCtx.createAnalyser();
-      analyser.fftSize = 1024;
-      audioCtx.createMediaStreamSource(stream).connect(analyser);
-      const buf = new Float32Array(analyser.fftSize);
-      levelTimer = setInterval(() => {
-        analyser.getFloatTimeDomainData(buf);
-        let sum = 0;
-        for (const x of buf) sum += x * x;
-        const rms = Math.sqrt(sum / buf.length);
-        const db = 20 * Math.log10(rms || 1e-6); // dBFS, roughly -90 (silent) to 0 (max)
-        onLevel && onLevel(Math.max(0, Math.min(1, (db + 70) / 60)));
-      }, 150);
-    } catch (e) {
-      onLevel && onLevel(null);
-    }
-  })();
-  else onLevel && onLevel(null);
+  if (!window.isSecureContext) { active = false; setTimeout(() => onError && onError('insecure'), 0); }
+  else if (!canListen) { active = false; setTimeout(() => onError && onError('unsupported'), 0); }
 
   let rec = null;
   function startRec() {
-    if (!canListen || !active) return;
+    if (!active) return;
     rec = new Recognition();
-    rec.lang = locale(lang);
+    rec.lang = loc;
     rec.continuous = true;
     rec.interimResults = true;
+    rec.onstart = () => status('starting');
+    rec.onaudiostart = () => status('mic-on');
+    rec.onspeechstart = () => status('hearing');
     rec.onresult = (e) => {
+      failures = 0;
       lastHeard = performance.now();
+      status('hearing');
       let interim = '';
       for (let i = e.resultIndex; i < e.results.length; i++) {
         const r = e.results[i];
@@ -181,18 +158,21 @@ export function startConsultation(lang, { onInterim, onFinal, onLevel, onSilence
       onInterim && onInterim(interim);
     };
     rec.onerror = (e) => {
+      if (e.error === 'no-speech' || e.error === 'aborted') return; // normal pauses — just restart
       if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { active = false; onError && onError(e.error); return; }
-      // the microphone is busy with our own recording — give it to recognition
-      if (e.error === 'audio-capture' && stream) { releaseMic(); return; }
-      if (e.error !== 'no-speech' && e.error !== 'aborted') failures++;
-      if (failures === 4) onError && onError(e.error); // e.g. 'network' — tell the user once
+      if (e.error === 'language-not-supported' && loc !== 'en-IN') { loc = 'en-IN'; onError && onError(e.error); return; }
+      failures++;
+      if (failures === 3) onError && onError(e.error); // e.g. 'network', 'audio-capture' — tell the user once
     };
-    rec.onresult = ((orig) => (e) => { failures = 0; orig(e); })(rec.onresult);
     // Chrome ends continuous recognition after a pause — restart while recording.
-    rec.onend = () => { if (active) setTimeout(startRec, failures > 3 ? 1500 : 150); };
-    try { rec.start(); } catch (e) { /* restart race */ }
+    rec.onend = () => { if (active) setTimeout(startRec, failures > 2 ? 1500 : 250); };
+    try { rec.start(); } catch (e) {
+      // the previous recogniser may still be closing — try again shortly
+      setTimeout(startRec, 400);
+    }
   }
-  startRec();
+  // give any earlier listening a moment to release the mic
+  setTimeout(startRec, 350);
 
   const silenceTimer = setInterval(() => {
     if (active && performance.now() - lastHeard > 10000) { lastHeard = performance.now(); onSilence && onSilence(); }
@@ -200,23 +180,36 @@ export function startConsultation(lang, { onInterim, onFinal, onLevel, onSilence
 
   return {
     finals,
-    /** Stop everything; resolves with the transcript pieces and the audio (if any). */
+    /** Stop listening; resolves with the transcript pieces. */
     stop() {
       active = false;
       clearInterval(silenceTimer);
-      clearInterval(levelTimer);
       try { rec && rec.stop(); } catch (e) { /* ignore */ }
-      return new Promise((resolve) => {
-        const finish = () => {
-          stream && stream.getTracks().forEach((t) => t.stop());
-          audioCtx && audioCtx.close().catch(() => {});
-          const audio = chunks.length ? new Blob(chunks, { type: chunks[0].type || 'audio/webm' }) : null;
-          resolve({ finals, audio });
-        };
-        if (recorder && recorder.state !== 'inactive') { recorder.onstop = finish; recorder.stop(); } else finish();
-      });
+      return new Promise((resolve) => setTimeout(() => resolve({ finals, audio: null }), 300));
     },
   };
+}
+
+/** Mic test: listen for a few seconds and report every browser event. */
+export function micTest(lang, onEvent, seconds = 8) {
+  const info = {
+    secure: window.isSecureContext,
+    recognition: canListen,
+    browser: navigator.userAgent,
+  };
+  onEvent('info', info);
+  if (!info.secure) return onEvent('error', 'insecure');
+  if (!canListen) return onEvent('error', 'unsupported');
+  if (navigator.permissions) navigator.permissions.query({ name: 'microphone' }).then((p) => onEvent('permission', p.state)).catch(() => {});
+  const rec = new Recognition();
+  rec.lang = locale(lang);
+  rec.continuous = true;
+  rec.interimResults = true;
+  ['start', 'audiostart', 'soundstart', 'speechstart', 'speechend', 'soundend', 'audioend', 'end'].forEach((ev) => { rec['on' + ev] = () => onEvent(ev); });
+  rec.onresult = (e) => { const r = e.results[e.results.length - 1]; onEvent(r.isFinal ? 'final' : 'interim', r[0].transcript); };
+  rec.onerror = (e) => onEvent('error', e.error);
+  try { rec.start(); } catch (e) { onEvent('error', 'start-failed: ' + e.message); }
+  setTimeout(() => { try { rec.stop(); } catch (e) { /* ignore */ } }, seconds * 1000);
 }
 
 // ---------- alarm sound ----------

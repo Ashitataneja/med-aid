@@ -27,11 +27,11 @@ synth.cancel = () => { if (cur) { clearTimeout(cur); cur = null; const u = synth
 class FakeRec {
   start() {
     window.__recStarts++;
-    if (MODE === 'audio-capture' && this.continuous && (window.__liveStreams || []).some(st => st.getTracks().some(t => t.readyState === 'live'))) {
-      setTimeout(() => { this.onerror && this.onerror({ error: 'audio-capture' }); this.onend && this.onend(); }, 50);
+    if (MODE !== 'normal' && this.continuous) {
+      setTimeout(() => { this.onerror && this.onerror({ error: MODE }); this.onend && this.onend(); }, 50);
       return;
     }
-    if (this.continuous) { this.__cont(); return; }
+    if (this.continuous) { this.onstart && this.onstart(); setTimeout(() => this.onaudiostart && this.onaudiostart(), 100); this.__cont(); return; }
     setTimeout(() => {
       const a = window.__answers.shift();
       if (a == null) { this.onerror && this.onerror({error:'no-speech'}); this.onend && this.onend(); return; }
@@ -109,19 +109,31 @@ def run():
             note(1, False, 'doctor "सही है" tap during read-back did nothing (waited 8s)')
         pg.close()
 
-        # 2. Recording on a phone where mic recording + recognition conflict (Android)
-        print('\n[2] Real recording, Android-style "audio-capture" conflict')
-        pg = new_page(b, fake(10, 'audio-capture'))
-        pg.evaluate("window.__consult = ['Metformin 500 सुबह शाम खाने के बाद एक महीना', 'हो गया']")
+        # 2. Recording errors are explained, and typing is offered
+        for mode, expect in [('not-allowed', 'अनुमति'), ('network', 'इंटरनेट')]:
+            print(f'\n[2] Recording when the browser reports "{mode}"')
+            pg = new_page(b, fake(10, mode))
+            signed_in(pg)
+            pg.click('#record-btn'); pg.wait_for_selector('#c-yes'); pg.click('#c-yes')
+            try:
+                pg.wait_for_selector('#mic-error:not([hidden])', timeout=8000)
+                msg = pg.inner_text('#mic-error'); typed = pg.is_visible('#typed')
+                note(2, expect in msg and typed, f'{mode}: "{msg[:70]}…" · typing box shown: {typed}')
+                pg.fill('#typed', 'Metformin 500 सुबह शाम खाने के बाद एक महीना'); pg.click('#done-btn')
+                pg.wait_for_selector('.card.current', timeout=8000)
+                note(2, True, f'{mode}: typed instructions still reach read-back')
+            except Exception as e:
+                note(2, False, f'{mode}: no explanation shown ({str(e)[:50]})')
+            pg.close()
+
+        print('\n[2b] Mic test screen')
+        pg = new_page(b, fake(10))
         signed_in(pg)
-        pg.click('#record-btn'); pg.wait_for_selector('#c-yes'); pg.click('#c-yes')
-        try:
-            pg.wait_for_selector('.card.current', timeout=15000)
-            starts = pg.evaluate('window.__recStarts')
-            names = pg.eval_on_selector_all('.card h3', 'e => e.map(x => x.textContent.trim())')
-            note(2, names == ['Metformin 500 mg'], f'mic released, recognition recovered after {starts} starts; cards: {names}')
-        except Exception:
-            note(2, False, 'recording never produced a transcript')
+        pg.click('[data-go="mictest"]'); pg.wait_for_selector('#mt-go')
+        pg.evaluate("window.__consult = ['एक दो तीन']")
+        pg.click('#mt-go'); pg.wait_for_timeout(2500)
+        log = pg.inner_text('#mt-log')
+        note('2b', 'audiostart' in log or 'start' in log, f'mic test log: {log.replace(chr(10), " | ")[:120]}')
         pg.close()
 
         # 3. Real recording, normal device

@@ -17,7 +17,7 @@ Built for the Scaler HackOS × Wispr Flow *"Build Out Loud: voice-first India"* 
 | 1. Sign in | taps **ABHA से साइन इन करें** | pulls name and age from ABHA (mocked) |
 | 2. Language | "हाँ" (Hindi) or "नहीं" (English) | *"क्या मैं हिंदी में बात करूँ?"* |
 | 3. Consent | doctor: "हाँ" | *"डॉक्टर साहब, क्या मैं आपकी बात रिकॉर्ड कर सकती हूँ?"* |
-| 4. Record | doctor speaks normally, in Hindi, English or both; "हो गया" to stop | live transcript, noise meter, "too noisy" warning |
+| 4. Record | doctor speaks normally, in Hindi, English or both; "हो गया" to stop | live transcript, mic status ("माइक चालू है", "आवाज़ सुनाई दे रही है"), "too noisy" warning |
 | 5. Read-back | doctor: "हाँ" / "नहीं, सिर्फ़ रात को" · patient: "हाँ" | one card per medicine, read aloud. **Saved only when both confirm** |
 | 6. Unclear item | doctor: "हाँ" / says the name again / "दस दिन" | *"क्या दवाई का नाम Pantoprazole है?"* · *"यह कितने दिन लेनी है?"* — it asks, never guesses |
 | 7. ABHA | patient: "हाँ" | *"क्या मैं यह आपके ABHA रिकॉर्ड में सेव करूँ?"* |
@@ -35,12 +35,12 @@ Every step works **by voice first, with one large button as an equal alternative
 ### When things go wrong
 | Problem | What Med-Aid does |
 |---|---|
-| Noisy OPD | sound meter; sustained loud audio or low-confidence speech shows *"बहुत शोर है — फ़ोन डॉक्टर के पास रखें"* |
+| Noisy OPD | low-confidence speech is highlighted and shows *"बहुत शोर है — फ़ोन डॉक्टर के पास रखें"* |
 | Mixed Hindi + English | parses both scripts (Devanagari and Latin) and Hindi number words; medicine names stay as spoken |
 | Mis-heard medicine name | fuzzy-matched against common generic medicines; if not confident, the card turns amber and asks the doctor |
 | Missing duration or timing | asks the doctor; if the doctor has left, marks it *"डॉक्टर से पूछें"* |
 | Unclear reply | asks for "हाँ" or "नहीं", repeats the question once, then shows a **🎙 बोलने के लिए दबाएँ** (tap to speak) button. Buttons work at any time, even mid-sentence |
-| Android mic conflict | if recording audio blocks speech recognition, Med-Aid gives the mic to recognition (the doctor's-words replay is skipped on that phone) |
+| Mic blocked, no internet, wrong browser, not https | the exact reason and its fix are shown in plain Hindi/English, and a typing box opens so the flow never dead-ends. A **🎙 माइक जाँचें** (mic test) screen lists every browser event |
 | No Hindi voice on the phone | shows how to download it. Everything is also shown as text |
 | Recognition not working | "Voice not working? Type instead" on the recording screen |
 | Silence while recording | after 10 seconds: *"क्या रिकॉर्डिंग बंद करूँ?"* |
@@ -58,6 +58,8 @@ python3 -m http.server 8000      # or: npx serve .
 ```
 
 Open **http://localhost:8000 in Google Chrome** (desktop or Android) and allow the microphone.
+
+> The microphone only works on **https://** links or **localhost**. Opening the laptop's server from a phone via `http://192.168…` will not record. Use the GitHub Pages link on phones. If recording fails, open **🎙 माइक जाँचें** on the home screen: it shows the exact reason.
 
 - **Demo without a doctor:** on the home screen, tap **▶ डेमो: सैंपल कंसल्टेशन चलाएँ**. A sample doctor speaks a mixed Hindi–English consultation with four medicines, one with a mis-heard name and a missing duration, so every error case shows up.
 - **Try an alarm:** after saving, open **दवाइयों का समय** and tap **🔔 डेमो: 10 सेकंड में अलार्म**.
@@ -97,7 +99,7 @@ js/sample.js          the demo consultation
 
 Phrase examples: *खाने के बाद* → after food · *खाली पेट* → empty stomach · *सुबह-शाम* / *दिन में दो बार* / *BD* → morning and night · *पाँच दिन* / *2 weeks* → duration · *दर्द हो तभी* → only when in pain · *लगातार* → ongoing.
 
-**Doctor's own words.** While recording, Med-Aid also keeps the audio (where the device allows) and links each medicine to the moment the doctor said it. That clip plays at dose time.
+**Doctor's own words.** Each medicine is linked to the exact sentence the doctor said, and that sentence is replayed at dose time. The microphone is used only for speech recognition, because opening it a second time to save audio makes recognition fail silently on many phones.
 
 ### What is mocked, and why
 | Part | Prototype | Production |

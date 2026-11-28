@@ -3,7 +3,7 @@
 
 import { parseConsultation, parseAttributes, matchCommand, missingFields, bestMedicineMatch, findUseInQuestion, findMedicineInQuestion, normalize } from './parser.js';
 import { T, readbackText, instructionText, medName, conditionText } from './words.js';
-import { speak, stopSpeaking, listenOnce, abortListening, startConsultation, canListen, beep, unlockAudio, voiceSettings, hasVoiceFor } from './speech.js';
+import { speak, stopSpeaking, listenOnce, abortListening, startConsultation, micTest, ERROR_HELP, canListen, beep, unlockAudio, voiceSettings, hasVoiceFor } from './speech.js';
 import * as abha from './abha.js';
 import { SAMPLE_CONSULTATION } from './sample.js';
 
@@ -232,6 +232,7 @@ screen('home', async () => {
       <button class="big" data-go="records">📁 ${esc(t().abhaRecord)}</button>
       <button class="big demo" id="sample-btn">▶ ${esc(t().sample)}</button>
     </div>
+    <button class="link" data-go="mictest">🎙 ${state.lang === 'hi' ? 'माइक जाँचें' : 'Test the microphone'}</button>
     <button class="link" id="reset-btn">${esc(t().reset)}</button>`));
   $('#record-btn').addEventListener('click', () => { session.sample = false; screens.consent(); });
   $('#sample-btn').addEventListener('click', () => { session.sample = true; screens.consent(); });
@@ -264,11 +265,13 @@ screen('consent', async () => {
 screen('recording', async () => {
   const id = render(shell(`
     <div class="rec-head"><span class="rec-dot"></span><strong>${esc(t().recording)}</strong><span id="rec-time">0:00</span></div>
-    <div class="meter" aria-hidden="true"><div id="meter-fill"></div></div>
+    ${session.sample ? '' : `<p id="mic-status" class="mic-status">⏳ ${state.lang === 'hi' ? 'माइक चालू हो रहा है…' : 'Starting the microphone…'}</p>`}
+    <p id="mic-error" class="warn" hidden></p>
     <p id="noise" class="noise" hidden>⚠ ${esc(t().tooNoisy)}</p>
     <div class="transcript" id="transcript" aria-live="polite"><span class="interim" id="interim"></span></div>
     ${session.sample ? '' : `<textarea id="typed" class="typed" ${canListen ? 'hidden' : ''} placeholder="${state.lang === 'hi' ? 'डॉक्टर ने जो कहा, यहाँ लिखें…' : 'Type what the doctor said…'}"></textarea>
-    ${canListen ? `<button class="link" id="type-instead">${state.lang === 'hi' ? 'आवाज़ काम नहीं कर रही? टाइप करें' : 'Voice not working? Type instead'}</button>` : ''}`}
+    ${canListen ? `<button class="link" id="type-instead">${state.lang === 'hi' ? 'आवाज़ काम नहीं कर रही? टाइप करें' : 'Voice not working? Type instead'}</button>` : ''}
+    <button class="link" data-go="mictest">🎙 ${state.lang === 'hi' ? 'माइक जाँचें' : 'Test the microphone'}</button>`}
     <p class="hint center">${esc(t().sayDone)}</p>
     <button class="big primary" id="done-btn">■ ${esc(t().done)}</button>
     <div id="silence" class="overlay" hidden>
@@ -319,33 +322,39 @@ screen('recording', async () => {
       finals.push({ text: line, confidence: 0.9, startMs, endMs: Date.now() - started });
     }
     requestStop();
-  } else if (canListen) {
-    let loudSince = null;
+  } else {
+    const statusEl = $('#mic-status');
+    const L = state.lang;
+    const STATUS = {
+      starting: L === 'hi' ? '⏳ माइक चालू हो रहा है…' : '⏳ Starting the microphone…',
+      'mic-on': L === 'hi' ? '🎙 माइक चालू है — डॉक्टर साहब, बोलिए' : '🎙 Microphone on — doctor, please speak',
+      hearing: L === 'hi' ? '🟢 आवाज़ सुनाई दे रही है' : '🟢 Hearing speech',
+    };
     const rec = startConsultation(state.lang, {
+      onStatus: (x) => { if (statusEl && STATUS[x]) { statusEl.textContent = STATUS[x]; statusEl.className = 'mic-status ' + x; } },
       onInterim: (x) => { interimEl.textContent = x; },
       onFinal: (item) => {
         if (matchCommand(item.text, ['done'])) {
           const cleaned = item.text.replace(/हो गया|ho gaya|ho gya|done/gi, '').trim();
-          if (cleaned) addFinal(cleaned); else rec.finals.pop();
-          if (cleaned) item.text = cleaned;
+          if (cleaned) { addFinal(cleaned); item.text = cleaned; } else rec.finals.pop();
           requestStop();
           return;
         }
+        // low confidence usually means noise or distance
         addFinal(item.text, item.confidence < 0.45);
         if (item.confidence < 0.45) showNoise();
       },
-      onLevel: (lvl) => {
-        const fill = $('#meter-fill');
-        if (!fill) return;
-        if (lvl === null) { fill.parentElement.hidden = true; return; }
-        fill.style.width = `${Math.round(lvl * 100)}%`;
-        fill.classList.toggle('loud', lvl > 0.8);
-        if (lvl > 0.8) { loudSince = loudSince || Date.now(); if (Date.now() - loudSince > 2000) showNoise(); } else loudSince = null;
-      },
       onSilence: () => { $('#silence').hidden = false; beep(1); },
-      onError: (err) => toast(err === 'not-allowed' || err === 'service-not-allowed'
-        ? (state.lang === 'hi' ? 'माइक की अनुमति चाहिए — ब्राउज़र सेटिंग में माइक चालू करें' : 'Microphone permission is needed — allow it in browser settings')
-        : (state.lang === 'hi' ? 'आवाज़ पहचान नहीं हो पा रही — इंटरनेट जाँचें, या नीचे टाइप करें' : 'Speech recognition is not working — check internet, or type below'), 'warn'),
+      onError: (err) => {
+        const help = ERROR_HELP[err] || { hi: `आवाज़ पहचान में दिक्कत (${err})। नीचे टाइप कर सकते हैं।`, en: `Speech recognition problem (${err}). You can type below.` };
+        const box = $('#mic-error');
+        if (box) { box.textContent = '⚠ ' + help[state.lang]; box.hidden = false; }
+        if (err !== 'language-not-supported') {
+          if (statusEl) statusEl.hidden = true;
+          const typed = $('#typed'); if (typed) typed.hidden = false;
+          const tb = $('#type-instead'); if (tb) tb.hidden = true;
+        }
+      },
     });
     session.recorder = rec;
     $('#sil-yes').addEventListener('click', requestStop);
@@ -356,10 +365,6 @@ screen('recording', async () => {
     audio = out.audio;
     const typedText = (($('#typed') || {}).value || '').trim();
     if (typedText) finals.push({ text: typedText, confidence: 0.9, startMs: 0, endMs: 0 });
-  } else {
-    await stopRequested;
-    const typed = ($('#typed') || {}).value || '';
-    finals = typed.trim() ? [{ text: typed.trim(), confidence: 0.9, startMs: 0, endMs: 0 }] : [];
   }
   clearInterval(clock);
   if (!alive(id)) return;
@@ -790,6 +795,44 @@ function answer(question) {
   // only answer from what the doctor actually said
   return say(t().notTold);
 }
+
+// ---------- mic test: shows exactly what the browser is doing ----------
+
+screen('mictest', () => {
+  const L = state.lang;
+  const id = render(shell(`
+    <h2>🎙 ${L === 'hi' ? 'माइक जाँचें' : 'Microphone test'}</h2>
+    <p class="hint">${L === 'hi' ? 'बटन दबाएँ और 8 सेकंड तक कुछ भी बोलें, जैसे “एक दो तीन”।' : 'Press the button and say anything for 8 seconds, e.g. “one two three”.'}</p>
+    <button class="big primary" id="mt-go">▶ ${L === 'hi' ? 'जाँच शुरू करें' : 'Start test'}</button>
+    <div id="mt-result" class="mt-result" hidden></div>
+    <ol id="mt-log" class="mt-log"></ol>
+    <button class="big" data-go="home">${esc(t().home)}</button>`, { back: 'home' }));
+  $('#mt-go').addEventListener('click', () => {
+    const log = $('#mt-log');
+    const result = $('#mt-result');
+    log.innerHTML = '';
+    result.hidden = true;
+    let heard = '';
+    let error = null;
+    const add = (txt) => { const li = document.createElement('li'); li.textContent = txt; log.appendChild(li); };
+    $('#mt-go').disabled = true;
+    micTest(state.lang, (ev, data) => {
+      if (!alive(id)) return;
+      if (ev === 'info') { add(`https: ${data.secure ? 'yes' : 'NO'} · speech recognition: ${data.recognition ? 'yes' : 'NO'}`); add(data.browser); return; }
+      if (ev === 'permission') return add(`mic permission: ${data}`);
+      if (ev === 'error') error = data;
+      if (ev === 'final') heard += data + ' ';
+      add(`${ev}${data ? ': ' + data : ''}`);
+      if (ev === 'end' || ev === 'error') {
+        $('#mt-go').disabled = false;
+        result.hidden = false;
+        if (heard.trim()) { result.className = 'mt-result ok'; result.textContent = (L === 'hi' ? '✓ माइक काम कर रहा है। सुना: ' : '✓ The microphone works. Heard: ') + `“${heard.trim()}”`; }
+        else if (error) { const h = ERROR_HELP[error]; result.className = 'mt-result bad'; result.textContent = '✕ ' + (h ? h[L] : `${L === 'hi' ? 'त्रुटि' : 'Error'}: ${error}`); }
+        else if (ev === 'end') { result.className = 'mt-result bad'; result.textContent = L === 'hi' ? '✕ कुछ सुनाई नहीं दिया। फ़ोन के पास ज़ोर से बोलें, या ऊपर की सूची का स्क्रीनशॉट भेजें।' : '✕ Nothing was heard. Speak louder near the phone, or send a screenshot of the list above.'; }
+      }
+    });
+  });
+});
 
 // ---------- 10. ABHA record / show to doctor ----------
 

@@ -225,3 +225,12 @@ body.ringing .alarm { animation: flash 1.2s infinite; }
 .card.mini { padding: 8px 12px; }
 .card.mini h3 { font-size: 1rem; }
 .card.mini .num { width: 24px; height: 24px; font-size: 0.75rem; }
+
+/* recording status + mic test */
+.mic-status { margin: 0; font-weight: 700; font-size: 1.05rem; padding: 10px 14px; border-radius: 14px; background: var(--line); }
+.mic-status.mic-on { background: var(--primary-soft); color: #08403B; }
+.mic-status.hearing { background: var(--green-soft); color: var(--green); }
+.mt-result { font-weight: 700; font-size: 1.1rem; padding: 14px; border-radius: 14px; }
+.mt-result.ok { background: var(--green-soft); color: var(--green); }
+.mt-result.bad { background: #FDE8E4; color: #8A2B1E; }
+.mt-log { font-family: ui-monospace, monospace; font-size: 0.75rem; color: var(--muted); margin: 0; padding-left: 22px; word-break: break-word; }
